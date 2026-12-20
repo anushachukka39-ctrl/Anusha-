@@ -1,0 +1,91 @@
+import os, io, sqlite3, qrcode
+from flask import Flask, request, jsonify, send_file, render_template_string
+
+app = Flask(__name__)
+BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:5000")
+DATABASE = os.environ.get("DATABASE_PATH", "scans.db")
+MEMBER_CODES = {"KREYA1", "KREYA2", "KREYA3"}  # Give one unique code to each of 3 members.
+
+def connect():
+    con = sqlite3.connect(DATABASE)
+    con.execute("""CREATE TABLE IF NOT EXISTS scans (
+        member_code TEXT PRIMARY KEY,
+        scanned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""")
+    return con
+
+def count_scans():
+    con = connect()
+    n = con.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
+    con.close()
+    return n
+
+HOME = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>KREYA 2027</title></head>
+<body style="font-family:Arial;text-align:center;padding:20px"><h1>KREYA 2027</h1><h2>Smart QR Poster Reveal</h2>
+<img src="/qr.png" width="250"><p>{{n}} / 3 members scanned</p>
+<p><a href="/join">Participant page</a> | <a href="/poster">Live poster</a></p></body></html>"""
+
+JOIN = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="font-family:Arial;text-align:center;padding:25px"><h1>KREYA 2027</h1><h2>Enter your unique member code</h2>
+<form method="post"><input name="code" placeholder="Your code" required style="padding:12px">
+<button style="padding:12px">Submit scan</button></form><p>{{message}}</p><a href="/poster">View poster progress</a></body></html>"""
+
+POSTER = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Poster Reveal</title>
+<style>body{font-family:Arial;text-align:center;background:#171326;color:white}.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px;max-width:900px;margin:auto}.cell{background:#39334a;min-height:90px;display:flex;align-items:center;justify-content:center}.cell img{width:100%;display:block}.lock{padding:20px}</style></head>
+<body><h1>KREYA 2027</h1><h2 id="count">Loading...</h2><div class="grid" id="grid"></div>
+<script>
+const urls=["/static/part1.jpg","/static/part2.jpg","/static/part3.jpg","/static/part4.jpg"];
+async function update(){
+ const r=await fetch("/status"); const d=await r.json();
+ document.getElementById("count").textContent=d.count+" / 3 members scanned";
+ const shown=d.count===0?0:(d.count===1?1:(d.count===2?2:4));
+ const grid=document.getElementById("grid"); grid.innerHTML="";
+ for(let i=0;i<4;i++){const c=document.createElement("div");c.className="cell";
+ if(i<shown){const im=document.createElement("img");im.src=urls[i];im.alt="Poster part "+(i+1);c.appendChild(im);}
+ else{const t=document.createElement("div");t.className="lock";t.textContent="Part "+(i+1)+" locked";c.appendChild(t);}
+ grid.appendChild(c);}
+}
+update();setInterval(update,2000);
+</script></body></html>"""
+
+@app.route("/")
+def home():
+    return render_template_string(HOME, n=count_scans())
+
+@app.route("/qr.png")
+def qr_png():
+    image = qrcode.make(BASE_URL.rstrip("/") + "/join")
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+@app.route("/join", methods=["GET","POST"])
+def join():
+    message = ""
+    if request.method == "POST":
+        code = request.form.get("code","").strip().upper()
+        if code not in MEMBER_CODES:
+            message = "Invalid code. Ask the organiser for your unique code."
+        else:
+            con = connect()
+            try:
+                con.execute("INSERT INTO scans(member_code) VALUES (?)",(code,))
+                con.commit()
+                message = "Scan counted successfully!"
+            except sqlite3.IntegrityError:
+                message = "This member code has already been used."
+            con.close()
+    return render_template_string(JOIN, message=message)
+
+@app.route("/status")
+def status():
+    n=count_scans()
+    return jsonify({"count":n,"completed":n>=3})
+
+@app.route("/poster")
+def poster():
+    return render_template_string(POSTER)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT",5000)), debug=False)
